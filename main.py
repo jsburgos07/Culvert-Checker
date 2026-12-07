@@ -7,7 +7,6 @@ The user enters a drainage area and a pipe. The site figures out how much
 water the pipe has to carry (Rational Method, Q = C * i * A) and how much it
 can carry (Manning's equation), then says if the pipe is big enough.
 Every check is saved to a history list that can be viewed on its own page.
-
 """
 from drafter import *
 from dataclasses import dataclass
@@ -30,7 +29,16 @@ MAX_VELOCITY = 10.0  # ft/s, above this erosion is a risk
 
 @dataclass
 class PipeCheck:
-    # one saved pipe check, added to State.history each time a pipe is checked
+    """
+    One saved pipe check.
+
+    Attributes:
+        diameter (float): Pipe diameter in inches.
+        material (str): Pipe material, a key of MATERIAL_N.
+        design_flow (float): Flow the pipe has to carry, in cfs.
+        percent_used (float): Design flow as a percent of pipe capacity.
+        verdict (str): "ADEQUATE" or "UNDERSIZED".
+    """
     diameter: float
     material: str
     design_flow: float
@@ -40,6 +48,28 @@ class PipeCheck:
 
 @dataclass
 class State:
+    """
+    All of the information the website remembers between pages.
+
+    Attributes:
+        error (str): Input error message, or "" if there is none.
+        area (float): Drainage area in acres.
+        surface (str): Main surface type, a key of SURFACE_C.
+        c_value (float): Runoff coefficient for the surface.
+        intensity (float): Design rainfall intensity in inches per hour.
+        diameter (float): Pipe diameter in inches.
+        slope_percent (float): Pipe slope as a percent.
+        material (str): Pipe material, a key of MATERIAL_N.
+        design_flow (float): Flow the pipe has to carry, in cfs.
+        capacity (float): Full-flow capacity of the pipe, in cfs.
+        velocity (float): Full-flow velocity in ft/s.
+        percent_used (float): Design flow as a percent of capacity.
+        verdict (str): "ADEQUATE", "UNDERSIZED", or "" before any check.
+        warnings (list[str]): Velocity warnings for the latest check.
+        recommended (int): Recommended diameter in inches, or 0 if there
+            is no recommendation.
+        history (list[PipeCheck]): All the pipe checks from this session.
+    """
     error: str
     area: float
     surface: str
@@ -55,16 +85,31 @@ class State:
     verdict: str
     warnings: list[str]
     recommended: int
-    history: list[PipeCheck]  # all the pipe checks from this session
+    history: list[PipeCheck]
 
 
 def new_state() -> State:
+    """
+    Create a State with the starting values.
+
+    Returns:
+        State: A blank state with an empty history.
+    """
     return State("", 0.0, "Pavement/roof", 0.9, 0.0, 0.0, 0.0, "Concrete",
                  0.0, 0.0, 0.0, 0.0, "", [], 0, [])
 
 
 def to_positive_number(text: str) -> float:
-    # Convert text to a positive float, or return -1.0 if invalid
+    """
+    Convert text to a positive number.
+
+    Args:
+        text (str): The text typed by the user.
+
+    Returns:
+        float: The number, or -1.0 if the text is not a number or is
+            zero or less.
+    """
     try:
         value = float(text.strip())
     except ValueError:
@@ -75,23 +120,59 @@ def to_positive_number(text: str) -> float:
 
 
 def calc_design_flow(c: float, intensity: float, area: float) -> float:
-    # Rational Method (Q = C * i * A)
+    """
+    Calculate the design flow with the Rational Method (Q = C * i * A).
+
+    Args:
+        c (float): Runoff coefficient.
+        intensity (float): Rainfall intensity in inches per hour.
+        area (float): Drainage area in acres.
+
+    Returns:
+        float: Design flow in cfs.
+    """
     return c * intensity * area
 
 
 def calc_area_full(diameter_in: float) -> float:
-    # Area of a full circular pipe (sq ft)
+    """
+    Calculate the cross-sectional area of a full circular pipe.
+
+    Args:
+        diameter_in (float): Pipe diameter in inches.
+
+    Returns:
+        float: Area in square feet.
+    """
     d_ft = diameter_in / 12
     return pi * d_ft ** 2 / 4
 
 
 def calc_hydraulic_radius(diameter_in: float) -> float:
-    # Hydraulic radius of a full circular pipe (ft) = D / 4
+    """
+    Calculate the hydraulic radius of a full circular pipe (D / 4).
+
+    Args:
+        diameter_in (float): Pipe diameter in inches.
+
+    Returns:
+        float: Hydraulic radius in feet.
+    """
     return (diameter_in / 12) / 4
 
 
 def calc_capacity(diameter_in: float, slope_percent: float, n: float) -> float:
-    # Manning's equation, full flow (cfs)
+    """
+    Calculate the full-flow capacity of a pipe with Manning's equation.
+
+    Args:
+        diameter_in (float): Pipe diameter in inches.
+        slope_percent (float): Pipe slope as a percent.
+        n (float): Manning's roughness coefficient.
+
+    Returns:
+        float: Capacity in cfs.
+    """
     area = calc_area_full(diameter_in)
     radius = calc_hydraulic_radius(diameter_in)
     slope = slope_percent / 100
@@ -99,12 +180,29 @@ def calc_capacity(diameter_in: float, slope_percent: float, n: float) -> float:
 
 
 def calc_velocity(capacity: float, diameter_in: float) -> float:
-    # Full-flow velocity (ft/s) = Q / A
+    """
+    Calculate the full-flow velocity (Q / A).
+
+    Args:
+        capacity (float): Full-flow capacity in cfs.
+        diameter_in (float): Pipe diameter in inches.
+
+    Returns:
+        float: Velocity in ft/s.
+    """
     return capacity / calc_area_full(diameter_in)
 
 
 def build_warnings(velocity: float) -> list[str]:
-    # Warnings if the velocity is too low or too high
+    """
+    Make warnings if the velocity is too low or too high.
+
+    Args:
+        velocity (float): Full-flow velocity in ft/s.
+
+    Returns:
+        list[str]: Warning messages, or an empty list if there are none.
+    """
     notes = []
     if velocity < MIN_VELOCITY:
         notes.append("Velocity is low (under 2 ft/s). Sediment may build up in the pipe.")
@@ -114,7 +212,17 @@ def build_warnings(velocity: float) -> list[str]:
 
 
 def find_recommended_size(design_flow: float, slope_percent: float, n: float) -> int:
-    # Smallest diameter that handles the flow, or 0 if none do
+    """
+    Find the smallest standard diameter that can handle the flow.
+
+    Args:
+        design_flow (float): Flow the pipe has to carry, in cfs.
+        slope_percent (float): Pipe slope as a percent.
+        n (float): Manning's roughness coefficient.
+
+    Returns:
+        int: Diameter in inches, or 0 if no standard size is large enough.
+    """
     for size in STANDARD_SIZES:
         cap = calc_capacity(size, slope_percent, n)
         if design_flow <= cap * (ALLOWED_PERCENT_FULL / 100):
@@ -126,7 +234,16 @@ def find_recommended_size(design_flow: float, slope_percent: float, n: float) ->
 
 @route
 def index(state: State) -> Page:
-    # Page 1: home page. History button only shows if there are saved checks.
+    """
+    Show the home page. The history button appears only if there are
+    saved checks.
+
+    Args:
+        state (State): The current state of the website.
+
+    Returns:
+        Page: The home page.
+    """
     content = [
         Header("Culvert & Drainage Pipe Size Checker"),
         "Find out whether a drainage pipe or culvert is big enough for the "
@@ -149,7 +266,15 @@ def index(state: State) -> Page:
 
 @route
 def watershed_page(state: State) -> Page:
-    # Page 2: step 1, drainage area info
+    """
+    Show step 1, where the user describes the drainage area.
+
+    Args:
+        state (State): The current state of the website.
+
+    Returns:
+        Page: The drainage area form, with any error message.
+    """
     content = [
         Header("Step 1: Drainage Area"),
         "Describe the land that drains to the pipe.",
@@ -176,8 +301,18 @@ def watershed_page(state: State) -> Page:
 
 @route
 def save_watershed(state: State, area: str, surface: str, intensity: str) -> Page:
-    # Checks the step 1 inputs. Goes back with an error if they are bad,
-    # otherwise saves them and moves on to step 2.
+    """
+    Check the step 1 inputs and save them if they are valid.
+
+    Args:
+        state (State): The current state of the website.
+        area (str): Drainage area in acres, as typed.
+        surface (str): The selected surface type.
+        intensity (str): Rainfall intensity in in/hr, as typed.
+
+    Returns:
+        Page: Step 2 if the inputs are valid, otherwise step 1 with an error.
+    """
     area_value = to_positive_number(area)
     intensity_value = to_positive_number(intensity)
 
@@ -198,7 +333,15 @@ def save_watershed(state: State, area: str, surface: str, intensity: str) -> Pag
 
 @route
 def pipe_page(state: State) -> Page:
-    # Page 3: step 2, pipe info
+    """
+    Show step 2, where the user describes the pipe.
+
+    Args:
+        state (State): The current state of the website.
+
+    Returns:
+        Page: The pipe details form, with any error message.
+    """
     content = [
         Header("Step 2: Pipe Details"),
         "Describe the pipe you want to check.",
@@ -224,8 +367,20 @@ def pipe_page(state: State) -> Page:
 
 @route
 def calculate(state: State, diameter: str, slope: str, material: str) -> Page:
-    # Checks the step 2 inputs, does the math, picks the verdict, and saves
-    # the check to the history list.
+    """
+    Check the step 2 inputs, do the math, pick the verdict, and save the
+    check to the history.
+
+    Args:
+        state (State): The current state of the website.
+        diameter (str): Pipe diameter in inches, as typed.
+        slope (str): Pipe slope as a percent, as typed.
+        material (str): The selected pipe material.
+
+    Returns:
+        Page: The results page if the inputs are valid, otherwise step 2
+            with an error.
+    """
     diameter_value = to_positive_number(diameter)
     slope_value = to_positive_number(slope)
 
@@ -267,7 +422,15 @@ def calculate(state: State, diameter: str, slope: str, material: str) -> Page:
 
 @route
 def results_page(state: State) -> Page:
-    # Page 4: shows the verdict, the numbers, and any recommendation or warnings
+    """
+    Show the verdict, the numbers, and any recommendation or warnings.
+
+    Args:
+        state (State): The current state of the website.
+
+    Returns:
+        Page: The results of the latest pipe check.
+    """
     content = [
         Header("Results"),
         Header("Verdict: " + state.verdict, 2),
@@ -326,9 +489,16 @@ def results_page(state: State) -> Page:
 
 @route
 def history_page(state: State) -> Page:
-    # Page 5: lists every pipe check. The loop goes through state.history
-    # (a list of PipeCheck) and uses the verdict and percent_used of each one
-    # to count the adequate pipes and find the highest percent used.
+    """
+    List every pipe check, with a count of adequate checks and the highest
+    percent of capacity used.
+
+    Args:
+        state (State): The current state of the website.
+
+    Returns:
+        Page: The history of pipe checks.
+    """
     content = [Header("Past Checks")]
 
     if len(state.history) == 0:
@@ -373,14 +543,30 @@ def history_page(state: State) -> Page:
 
 @route
 def clear_history(state: State) -> Page:
-    # Empties the history list
+    """
+    Empty the history list.
+
+    Args:
+        state (State): The current state of the website.
+
+    Returns:
+        Page: The history page, now empty.
+    """
     state.history = []
     return history_page(state)
 
 
 @route
 def restart(state: State) -> Page:
-    # Resets everything except the history
+    """
+    Reset everything except the history.
+
+    Args:
+        state (State): The current state of the website.
+
+    Returns:
+        Page: The home page with a fresh state.
+    """
     fresh = new_state()
     fresh.history = state.history
     return index(fresh)
